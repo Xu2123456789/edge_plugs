@@ -1,15 +1,12 @@
 {
   "manifest_version": 3,
   "name": "B站页面锁定",
-  "version": "2.2",
-  "description": "带开关的B站导航页锁定工具（首页/热门/所有分区），视频页100%无干扰",
-  "permissions": ["storage", "scripting", "tabs"],
+  "version": "2.5",
+  "description": "带开关的B站导航页锁定工具：锁首页/热门/排行榜/分区，放行视频/搜索/空间/收藏夹/稍后再看等",
+  "permissions": ["storage", "tabs"],
   "host_permissions": [
     "*://www.bilibili.com/*",
-    "*://live.bilibili.com/*",
-    "*://www.bilibili.com/v/*",
-    "*://www.bilibili.com/bangumi/*",
-    "*://www.bilibili.com/m/*"
+    "*://live.bilibili.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -21,12 +18,10 @@
     {
       "matches": [
         "*://www.bilibili.com/*",
-        "*://live.bilibili.com/*",
-        "*://www.bilibili.com/v/*",
-        "*://www.bilibili.com/bangumi/*",
-        "*://www.bilibili.com/m/*"
+        "*://live.bilibili.com/*"
       ],
-      "js": ["content.js"]
+      "js": ["content.js"],
+      "run_at": "document_start"
     }
   ]
 }

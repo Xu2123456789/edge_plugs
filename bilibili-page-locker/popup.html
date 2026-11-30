@@ -1,116 +1,220 @@
 <!DOCTYPE html>
-<meta charset="UTF-8">
-<html>
+<html lang="zh-CN">
 <head>
-  <title>B站页面锁定</title>
-  <style>
-    body { 
-      width: 280px; 
-      padding: 20px; 
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      margin: 0;
-      background: #f8f9fa;
-      color: #333;
-    }
-    .container {
-      text-align: center;
-    }
-    h1 { 
-      font-size: 1.4em; 
-      color: #00a1d6; 
-      margin: 0 0 15px;
-      font-weight: 600;
-    }
-    .switch-container {
-      margin: 15px 0;
-    }
-    .switch-label {
-      font-size: 1.1em;
-      font-weight: 500;
-      margin-left: 8px;
-      color: #444;
-    }
-    .switch {
-      position: relative;
-      display: inline-block;
-      width: 60px;
-      height: 30px;
-    }
-    .slider {
-      position: absolute;
-      cursor: pointer;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      background-color: #ccc;
-      transition: .4s;
-      border-radius: 34px;
-    }
-    .slider:before {
-      position: absolute;
-      content: "";
-      height: 24px;
-      width: 24px;
-      left: 3px;
-      bottom: 3px;
-      background-color: white;
-      transition: .4s;
-      border-radius: 50%;
-    }
-    input:checked + .slider {
-      background-color: #00a1d6;
-    }
-    input:checked + .slider:before {
-      transform: translateX(30px);
-    }
-    input {
-      display: none;
-    }
-    .status {
-      padding: 10px;
-      border-radius: 6px;
-      margin-top: 15px;
-      font-size: 0.95em;
-      font-weight: 500;
-    }
-    .status.enabled {
-      background: #d4edda;
-      color: #155724;
-    }
-    .status.disabled {
-      background: #f8d7da;
-      color: #721c24;
-    }
-    .info {
-      margin-top: 15px;
-      font-size: 0.9em;
-      color: #666;
-      line-height: 1.5;
-    }
-  </style>
+<meta charset="UTF-8">
+<title>B站页面锁定</title>
+<style>
+  :root{
+    --brand:#00a1d6;
+    --brand-2:#0090c4;
+    --pink:#fb7299;
+    --text:#18191c;
+    --sub:#61666d;
+    --line:#edeff2;
+    --bg:#f5f7fa;
+    --ok:#00b578;
+    --off:#9499a0;
+    --shadow:0 1px 2px rgba(0,0,0,.04),0 4px 14px rgba(0,0,0,.06);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{width:320px;}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg);
+    color:var(--text);
+    -webkit-font-smoothing:antialiased;
+    user-select:none;
+  }
+  .app{padding:12px;}
+
+  /* ── 顶部品牌区 ─────────────────────────── */
+  .header{
+    position:relative;
+    display:flex;
+    align-items:center;
+    gap:11px;
+    padding:14px;
+    border-radius:14px;
+    color:#fff;
+    background:linear-gradient(135deg,#00a1d6 0%,#0092c6 55%,#007fae 100%);
+    overflow:hidden;
+    box-shadow:0 6px 18px rgba(0,161,214,.28);
+  }
+  .header::before{
+    content:"";
+    position:absolute;right:-34px;top:-46px;
+    width:110px;height:110px;border-radius:50%;
+    background:rgba(255,255,255,.14);
+  }
+  .header::after{
+    content:"";
+    position:absolute;right:16px;bottom:-38px;
+    width:74px;height:74px;border-radius:50%;
+    background:rgba(255,255,255,.10);
+  }
+  .logo{
+    position:relative;z-index:1;
+    flex:0 0 auto;
+    width:40px;height:40px;
+    border-radius:11px;
+    background:rgba(255,255,255,.20);
+    display:flex;align-items:center;justify-content:center;
+    backdrop-filter:blur(2px);
+  }
+  .logo svg{width:22px;height:22px;display:block;}
+  .titles{position:relative;z-index:1;line-height:1.25;}
+  .titles h1{font-size:15px;font-weight:600;letter-spacing:.2px;}
+  .titles p{font-size:11.5px;opacity:.85;margin-top:3px;}
+
+  /* ── 主控制卡片 ─────────────────────────── */
+  .card{
+    margin-top:12px;
+    background:#fff;
+    border-radius:14px;
+    padding:14px 14px 13px;
+    box-shadow:var(--shadow);
+    border:1px solid rgba(0,0,0,.03);
+  }
+  .row{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+  }
+  .row-label{display:flex;flex-direction:column;gap:3px;}
+  .row-label .k{font-size:14px;font-weight:600;}
+  .row-label .d{font-size:11.5px;color:var(--sub);}
+
+  /* 开关 */
+  .switch{position:relative;display:inline-block;width:50px;height:28px;flex:0 0 auto;}
+  .switch input{position:absolute;opacity:0;width:0;height:0;}
+  .slider{
+    position:absolute;inset:0;cursor:pointer;
+    background:#d6dade;border-radius:999px;
+    transition:background .25s ease,box-shadow .25s ease;
+  }
+  .slider::before{
+    content:"";position:absolute;
+    width:22px;height:22px;left:3px;top:3px;
+    background:#fff;border-radius:50%;
+    box-shadow:0 1px 3px rgba(0,0,0,.22);
+    transition:transform .25s cubic-bezier(.4,0,.2,1);
+  }
+  .switch input:checked + .slider{background:linear-gradient(135deg,#00a1d6,#0090c4);}
+  .switch input:checked + .slider::before{transform:translateX(22px);}
+  .switch input:focus-visible + .slider{box-shadow:0 0 0 3px rgba(0,161,214,.28);}
+
+  /* 状态条 */
+  .status{
+    margin-top:12px;
+    display:flex;align-items:center;gap:8px;
+    padding:9px 11px;
+    border-radius:10px;
+    font-size:12.5px;font-weight:500;
+    background:#f2f3f5;color:var(--sub);
+    transition:background .2s ease,color .2s ease;
+  }
+  .status::before{
+    content:"";flex:0 0 auto;
+    width:7px;height:7px;border-radius:50%;
+    background:var(--off);
+    box-shadow:0 0 0 3px rgba(148,153,160,.16);
+  }
+  .status.enabled{background:rgba(0,181,120,.10);color:#00895a;}
+  .status.enabled::before{background:var(--ok);box-shadow:0 0 0 3px rgba(0,181,120,.18);}
+  .status.disabled{background:rgba(251,114,153,.10);color:#c2405f;}
+  .status.disabled::before{background:var(--pink);box-shadow:0 0 0 3px rgba(251,114,153,.20);}
+
+  /* ── 说明区 ─────────────────────────────── */
+  .features{
+    margin-top:12px;
+    background:#fff;
+    border-radius:14px;
+    padding:4px 14px;
+    box-shadow:var(--shadow);
+    border:1px solid rgba(0,0,0,.03);
+  }
+  .feature{
+    display:flex;align-items:flex-start;gap:9px;
+    padding:10px 0;
+    font-size:12.5px;color:#3b3f45;line-height:1.45;
+  }
+  .feature + .feature{border-top:1px solid var(--line);}
+  .feature .ic{
+    flex:0 0 auto;width:18px;height:18px;margin-top:1px;
+    border-radius:6px;display:flex;align-items:center;justify-content:center;
+  }
+  .feature .ic svg{width:11px;height:11px;}
+  .ic.blue{background:rgba(0,161,214,.12);color:var(--brand);}
+  .ic.green{background:rgba(0,181,120,.12);color:var(--ok);}
+  .ic.pink{background:rgba(251,114,153,.12);color:var(--pink);}
+  .feature b{font-weight:600;color:var(--text);}
+
+  /* ── 页脚 ───────────────────────────────── */
+  .footer{
+    margin-top:10px;
+    display:flex;align-items:center;justify-content:space-between;
+    font-size:11px;color:#a6abb2;
+    padding:0 3px;
+  }
+  .footer .ver{padding:1px 7px;border-radius:999px;background:#eceff3;color:#8b9097;font-weight:500;}
+</style>
 </head>
 <body>
-  <div class="container">
-    <h1>🔒 B站页面锁定</h1>
-    
-    <div class="switch-container">
-      <label class="switch">
-        <input type="checkbox" id="toggle">
-        <span class="slider"></span>
-      </label>
-      <span class="switch-label">启用锁定</span>
+  <div class="app">
+
+    <div class="header">
+      <div class="logo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="10" width="16" height="10" rx="2.5"></rect>
+          <path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+          <circle cx="12" cy="15" r="1.4" fill="#fff" stroke="none"></circle>
+        </svg>
+      </div>
+      <div class="titles">
+        <h1>B站页面锁定</h1>
+        <p>专注模式 · 屏蔽干扰首页</p>
+      </div>
     </div>
-    
-    <div class="status" id="status">加载中...</div>
-    
-    <div class="info">
-      <p>• 首页/热门/排行榜会被锁定</p>
-      <p>• 视频页完全不受影响</p>
-      <p>• 切换开关后立即生效</p>
+
+    <div class="card">
+      <div class="row">
+        <div class="row-label">
+          <span class="k">启用锁定</span>
+          <span class="d">关闭后立即恢复，无需刷新</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="toggle">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="status" id="status">加载中…</div>
     </div>
+
+    <div class="features">
+      <div class="feature">
+        <span class="ic blue">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M5 12l5 5L19 7"/></svg>
+        </span>
+        <span><b>锁定</b>首页 · 热门 · 排行榜 · 分区页</span>
+      </div>
+      <div class="feature">
+        <span class="ic green">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M5 12l5 5L19 7"/></svg>
+        </span>
+        <span><b>放行</b>视频 · 搜索 · 空间 · 动态 · 收藏夹<br>稍后再看 · 合集列表 · 历史记录</span>
+      </div>
+      <div class="feature">
+        <span class="ic pink">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M13 2L4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5z"/></svg>
+        </span>
+        <span>切换开关<b>即时生效</b>，无需重启浏览器</span>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>图标在工具栏，随时开关</span>
+      <span class="ver">v2.5</span>
+    </div>
+
   </div>
-  
   <script src="popup.js"></script>
 </body>
 </html>
