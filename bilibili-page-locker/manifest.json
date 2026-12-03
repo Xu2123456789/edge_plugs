@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "B站页面锁定",
-  "version": "2.5",
+  "version": "2.7",
   "description": "带开关的B站导航页锁定工具：锁首页/热门/排行榜/分区，放行视频/搜索/空间/收藏夹/稍后再看等",
-  "permissions": ["storage", "tabs"],
+  "permissions": ["storage"],
   "host_permissions": [
     "*://www.bilibili.com/*",
     "*://live.bilibili.com/*"

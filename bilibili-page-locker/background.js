@@ -1,32 +1,16 @@
 // ============================================================================
 // B站页面锁定 · service worker
-// 说明：页面锁定已全部交给 content.js（document_start，首屏即生效）。
-//       这里只做两件事：初始化默认开关、开关变化时通知所有 B 站标签页。
+// 只做一件事：旧版本把开关存在 sync（会跨设备同步，导致"本机关了又被同步回开"），
+//              这里一次性把旧值迁移到 local，之后一切以 local 为准。
 // ============================================================================
 
 chrome.runtime.onInstalled.addListener(function () {
-  chrome.storage.sync.get('enabled', function (data) {
-    if (data.enabled === undefined) {
-      chrome.storage.sync.set({ enabled: true });
-    }
-  });
-});
+  chrome.storage.local.get('enabled', function (loc) {
+    if (loc && loc.enabled !== undefined) return; // 已有 local 值，不覆盖
 
-chrome.storage.onChanged.addListener(function (changes, areaName) {
-  if (areaName !== 'sync' || !changes.enabled) return;
-
-  const newState = changes.enabled.newValue;
-
-  chrome.tabs.query({ url: '*://*.bilibili.com/*' }, function (tabs) {
-    tabs.forEach(function (tab) {
-      try {
-        chrome.tabs.sendMessage(tab.id, {
-          action: 'LOCK_STATE_CHANGED',
-          enabled: newState
-        });
-      } catch (e) {
-        // 标签页可能未注入 content script（如刚打开），忽略即可
-      }
+    chrome.storage.sync.get('enabled', function (syn) {
+      const value = (syn && typeof syn.enabled === 'boolean') ? syn.enabled : true;
+      chrome.storage.local.set({ enabled: value });
     });
   });
 });

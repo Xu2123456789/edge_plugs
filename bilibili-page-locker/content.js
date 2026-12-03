@@ -1,7 +1,7 @@
 // ============================================================================
 // B站页面锁定 · content script
-// 运行时机：document_start（首屏即遮罩，避免"先看到网站再被锁"的闪烁）
-// 锁定方式：叠一层全屏遮罩，不销毁页面 DOM —— 解锁时摘掉即可，无需刷新
+// 运行时机：document_start
+// 设计原则：状态不确定时"宁可不锁"，绝不把用户锁在外面
 // ============================================================================
 (function () {
   'use strict';
@@ -9,6 +9,8 @@
   const LOCK_CLASS = '__bpl-lock';
   const HIDE_STYLE_ID = '__bpl_hide_style';
   const LOCK_UI_ID = '__bpl_lock_ui';
+  const CACHE_KEY = '__bpl_enabled_v1'; // localStorage 同步缓存，避免首屏误判
+  const SETTLE_TIMEOUT = 1500;          // 读不到开关时的兜底放行时间
 
   let isSpecialPage = false;
   let listenersBound = false;
@@ -22,7 +24,6 @@
     return document.documentElement;
   }
 
-  // 样式表：锁定期间把 body 藏起来，只露我们的遮罩（遮罩挂在 <html> 下，不受影响）
   function ensureHideStyle() {
     const r = rootEl();
     if (!r || document.getElementById(HIDE_STYLE_ID)) return;
@@ -49,9 +50,45 @@
     return !!document.getElementById(LOCK_UI_ID);
   }
 
+  /* ---------------------------- 开关状态 ---------------------------- */
+
+  // 同步缓存：true / false / null（未知）
+  function cachedEnabled() {
+    try {
+      const v = localStorage.getItem(CACHE_KEY);
+      if (v === '1') return true;
+      if (v === '0') return false;
+    } catch (e) { /* 隐私模式可能禁用 localStorage */ }
+    return null;
+  }
+
+  function cacheEnabled(on) {
+    try { localStorage.setItem(CACHE_KEY, on ? '1' : '0'); } catch (e) { /* ignore */ }
+  }
+
+  // 异步读开关：成功回调 true/false；读取失败或扩展上下文失效回调 null
+  function readEnabled(done) {
+    let called = false;
+    function finish(v) {
+      if (called) return;
+      called = true;
+      done(v);
+    }
+    try {
+      chrome.storage.local.get({ enabled: true }, function (cfg) {
+        let err = null;
+        try { err = chrome.runtime.lastError; } catch (e) { err = e; }
+        if (err || !cfg) return finish(null);
+        finish(cfg.enabled !== false);
+      });
+    } catch (e) {
+      // 扩展被更新/卸载后，旧的 content script 调 storage 会直接抛错
+      finish(null);
+    }
+  }
+
   /* ---------------------------- 页面判定 ---------------------------- */
 
-  // 检查是否是特殊页面（首页/直播域名）
   function checkIfSpecialPage() {
     const hostname = location.hostname;
     const path = location.pathname;
@@ -66,33 +103,31 @@
     return isSpecialPage;
   }
 
-  // 检查当前页面是否应该锁定
-  // 放行：视频、搜索、个人空间、动态、收藏夹、稍后再看、合集/列表、历史
+  // 返回 true 表示"该锁定"
   function shouldLockCurrentPage() {
     const path = location.pathname;
     const search = location.search;
     const hostname = location.hostname;
 
-    // 直播子域名处理：只放行直播间
+    // 直播子域：只放行直播间（/room/123 与直接 /123 两种形态都存在）
     if (hostname === 'live.bilibili.com') {
-      return !/\/room\/\d+/.test(path);
+      return !/^\/(room\/)?\d+/.test(path);
     }
 
-    // 放行规则：
-    // 1. 视频播放页：/video/BVxxxxxx 或 /video/avxxxxxx
-    const isVideoPage = /^\/video\/(BV|av)[a-zA-Z0-9]+/.test(path);
+    // 1. 视频播放页：/video/BVxxxx 或 /video/avxxxx（大小写兼容）
+    const isVideoPage = /^\/video\/(bv|av)[a-zA-Z0-9]+/i.test(path);
 
-    // 2. 搜索页：/search?q=xxx（包含 keyword= 参数）
+    // 2. 搜索页：/search?keyword=xxx
     const isSearchPage = /^\/search/.test(path) && search.includes('keyword=');
 
     // 3. 个人空间：/space/ 或 /space/user_id
     const isSpacePage = /^\/space(\/|$)/.test(path);
 
-    // 4. 动态：/dynamic/ 或 /dynamic/feed
+    // 4. 动态：/dynamic 或 /dynamic/feed
     const isDynamicPage = /^\/dynamic(\/|$)/.test(path);
 
-    // 5. 收藏夹：/space/user_id/favlist 或 /favlist
-    const isFavlistPage = /\/favlist/.test(path) || /^\/space\/\d+\/favlist/.test(path);
+    // 5. 收藏夹：/favlist
+    const isFavlistPage = /\/favlist/.test(path);
 
     // 6. 稍后再看：/watchlater
     const isWatchLaterPage = /^\/watchlater(\/|$)/.test(path);
@@ -104,11 +139,16 @@
     // 8. 历史记录：/account/history 或 /history
     const isHistoryPage = /^\/(account\/)?history(\/|$)/.test(path);
 
-    // 放行：视频、搜索、个人空间、动态、收藏夹、稍后再看、合集/列表、历史
-    const shouldAllow = isVideoPage || isSearchPage || isSpacePage || isDynamicPage || isFavlistPage ||
-      isWatchLaterPage || isMedialistPage || isListPage || isHistoryPage;
+    // 9. 番剧/国创/影视播放页：/bangumi/play/ep123 或 /ss123
+    const isBangumiPlay = /^\/bangumi\/play\/(ep|ss)\d+/.test(path);
 
-    // 除了放行的页面，其他都锁定
+    // 10. 课堂/付费课程播放：/cheese/play/ep123 或 /ss123
+    const isCheesePlay = /^\/cheese\/play\/(ep|ss)\d+/.test(path);
+
+    const shouldAllow = isVideoPage || isSearchPage || isSpacePage || isDynamicPage || isFavlistPage ||
+      isWatchLaterPage || isMedialistPage || isListPage || isHistoryPage ||
+      isBangumiPlay || isCheesePlay;
+
     return !shouldAllow;
   }
 
@@ -148,7 +188,6 @@
     if (listenersBound) return;
     listenersBound = true;
 
-    // 锁定期间禁用刷新
     document.addEventListener('keydown', function (e) {
       if (!isPageLocked()) return;
       if (e.key === 'F5' || (e.ctrlKey && (e.key === 'r' || e.key === 'R'))) {
@@ -157,7 +196,6 @@
       }
     }, true);
 
-    // 锁定期间禁用右键
     document.addEventListener('contextmenu', function (e) {
       if (isPageLocked()) e.preventDefault();
     }, true);
@@ -168,7 +206,6 @@
     const r = rootEl();
     if (!r) return;
 
-    // 先遮住，再挂 UI，避免中间出现一帧空白/内容
     setMask(true);
 
     const ui = document.createElement('div');
@@ -192,61 +229,81 @@
     setMask(false);
   }
 
-  /* ---------------------------- 状态切换 ---------------------------- */
-
-  function handleLockStateChange(enabled) {
-    if (enabled) {
-      if (shouldLockCurrentPage()) applyLockPage();
-      else unlockInline();
-    } else {
+  function applyState(enabled) {
+    if (!shouldLockCurrentPage()) {
       unlockInline();
+      return;
     }
+    if (enabled) applyLockPage();
+    else unlockInline();
   }
 
-  chrome.runtime.onMessage.addListener(function (message) {
-    if (message && message.action === 'LOCK_STATE_CHANGED') {
-      handleLockStateChange(message.enabled);
-    }
-  });
+  /* ---------------------------- 开关变化（不依赖 background） ---------------------------- */
+
+  try {
+    chrome.storage.onChanged.addListener(function (changes, areaName) {
+      if (areaName !== 'local' || !changes || !changes.enabled) return;
+      const on = changes.enabled.newValue !== false;
+      cacheEnabled(on);
+      applyState(on);
+    });
+  } catch (e) { /* 上下文失效时忽略 */ }
 
   /* ---------------------------- 启动 ---------------------------- */
 
-  // 同步阶段：立刻上遮罩（不等 DOM、不等 storage）
   (function boot() {
     ensureHideStyle();
     checkIfSpecialPage();
 
-    if (shouldLockCurrentPage()) {
-      applyLockPage();
+    if (!shouldLockCurrentPage()) return; // 放行页：什么都不做
+
+    const cached = cachedEnabled();
+
+    if (cached === true) {
+      applyLockPage();          // 明确开启：立即上锁，首屏不闪
+    } else if (cached === null) {
+      setMask(true);            // 未知：先遮白，不显示"已锁定"
+    }
+    // cached === false：明确关闭 —— 不遮不锁，直接放行
+
+    let settled = false;
+
+    function settle(enabled) {
+      if (settled) return;
+      settled = true;
+      cacheEnabled(enabled);
+      applyState(enabled);
     }
 
-    // 异步读配置：默认启用；若用户已关闭，则立即撤掉
-    chrome.storage.sync.get({ enabled: true }, function (cfg) {
-      if (cfg.enabled) {
-        if (shouldLockCurrentPage()) applyLockPage();
-        else unlockInline();
-      } else {
+    // 先上保险：即使下面的读取同步抛错/永远不回调，也能放开
+    setTimeout(function () {
+      if (!settled) {
+        settled = true;
         unlockInline();
       }
+    }, SETTLE_TIMEOUT);
+
+    readEnabled(function (on) {
+      // 读不到 -> 按"关闭"处理（宁可不锁）
+      settle(on === null ? false : on);
     });
   })();
 
   document.addEventListener('DOMContentLoaded', function () {
     checkIfSpecialPage();
 
-    chrome.storage.sync.get({ enabled: true }, function (cfg) {
-      if (cfg.enabled) {
-        if (shouldLockCurrentPage()) applyLockPage();
-        else if (isPageLocked()) unlockInline();
-      } else if (isPageLocked()) {
-        unlockInline();
-      }
+    readEnabled(function (on) {
+      if (on === null) return; // 一次性读失败不改状态，避免误锁/误放
+      cacheEnabled(on);
+      applyState(on);
     });
 
-    // 特殊页面（首页/直播）：1 秒后再确认一次，应对延迟渲染
     if (isSpecialPage) {
       setTimeout(function () {
-        if (shouldLockCurrentPage() && !isPageLocked()) applyLockPage();
+        if (!shouldLockCurrentPage() || isPageLocked()) return;
+        readEnabled(function (on) {
+          if (on === true) applyLockPage();
+        });
       }, 1000);
     }
   });
@@ -266,13 +323,10 @@
 
     checkIfSpecialPage();
 
-    chrome.storage.sync.get({ enabled: true }, function (cfg) {
-      if (cfg.enabled) {
-        if (shouldLockCurrentPage()) applyLockPage();
-        else if (isPageLocked()) unlockInline();
-      } else if (isPageLocked()) {
-        unlockInline();
-      }
+    readEnabled(function (on) {
+      if (on === null) return;
+      cacheEnabled(on);
+      applyState(on);
     });
   }, 400);
 })();
