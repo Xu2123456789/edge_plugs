@@ -2,7 +2,7 @@
 // B站页面锁定 · content script
 // 运行时机：document_start
 // 设计原则：状态不确定时"宁可不锁"，绝不把用户锁在外面
-// 冷却机制：一旦上锁，40 分钟内开关失效（落盘在 storage.local + 本地缓存）
+// 冷却机制：点亮开关那一刻起 40 分钟内不可关闭（时间戳由弹窗写入，页面只读不写）
 // ============================================================================
 (function () {
   'use strict';
@@ -14,7 +14,6 @@
   const CACHE_ENABLED_KEY = '__bpl_enabled_v1';
   const CACHE_UNTIL_KEY = '__bpl_locked_until_v1';
   const SETTLE_TIMEOUT = 1500;        // 读不到开关时的兜底放行时间
-  const COOLDOWN_MS = 40 * 60 * 1000; // 上锁后 40 分钟内不可关闭
 
   let isSpecialPage = false;
   let listenersBound = false;
@@ -101,14 +100,6 @@
 
   function inCooldown() {
     return Date.now() < lockedUntil;
-  }
-
-  // 冷却开始（只在"首次上锁"且不在冷却期时调用）
-  function armCooldown() {
-    const until = Date.now() + COOLDOWN_MS;
-    lockedUntil = until;
-    try { localStorage.setItem(CACHE_UNTIL_KEY, String(until)); } catch (e) {}
-    try { chrome.storage.local.set({ lockedUntil: until }); } catch (e) {}
   }
 
   function fmt(ms) {
@@ -214,11 +205,11 @@
 
       '<div style="display:inline-block;margin:0 0 18px;padding:9px 16px;border-radius:10px;' +
       'background:rgba(255,152,0,.10);color:#a35a00;font-size:13px;font-weight:500;">' +
-      '<span id="' + COUNTDOWN_ID + '">锁定后 40 分钟内不可关闭</span></div>' +
+      '<span id="' + COUNTDOWN_ID + '">可随时在弹窗中关闭</span></div>' +
 
       '<div style="margin-top:4px;padding-top:16px;border-top:1px dashed #eceef1;' +
       'font-size:12.5px;line-height:1.6;color:#8b9097;">' +
-      '点浏览器工具栏的插件图标，可查看剩余时间</div>' +
+      '点浏览器工具栏的插件图标，可查看或关闭</div>' +
       '</div>';
   }
 
@@ -239,13 +230,13 @@
       if (remain > 0) {
         el.textContent = '还需 ' + fmt(remain) + ' 才能关闭锁定';
       } else {
-        el.textContent = '冷却已结束，可以关闭锁定';
+        el.textContent = lockedUntil ? '冷却已结束，可随时关闭锁定' : '可随时在弹窗中关闭';
         stopCardTimer();
       }
     }
 
     tick();
-    cardTimer = setInterval(tick, 1000);
+    if (inCooldown()) cardTimer = setInterval(tick, 1000);
   }
 
   function bindKeyGuards() {
@@ -265,16 +256,8 @@
     }, true);
   }
 
-  // confirmed=true 表示这是由 storage 明确确认的锁定（而非开机预遮）
-  function applyLockPage(confirmed) {
-    // 只有"确认上锁"才启动冷却；预遮不启动，避免读失败时被自己锁死
-    const armed = !!confirmed && !inCooldown();
-    if (armed) armCooldown();
-
-    if (isPageLocked()) {
-      if (armed) startCardTimer();   // 预遮已显示 -> 补上倒计时
-      return;
-    }
+  function applyLockPage() {
+    if (isPageLocked()) return;
     const r = rootEl();
     if (!r) return;
 
@@ -308,8 +291,8 @@
       unlockInline();
       return;
     }
-    // 冷却期内：无视开关，强制锁定；状态来自 storage，属确认上锁
-    if (enabled || inCooldown()) applyLockPage(true);
+    // 冷却期内：无视开关，强制锁定
+    if (enabled || inCooldown()) applyLockPage();
     else unlockInline();
   }
 
@@ -395,7 +378,7 @@
           if (!st) return;
           lockedUntil = st.until;
           cacheState(st.enabled, st.until);
-          if (st.enabled || st.until > Date.now()) applyLockPage(true);
+          if (st.enabled || st.until > Date.now()) applyLockPage();
         });
       }, 1000);
     }
