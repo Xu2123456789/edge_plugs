@@ -2,6 +2,7 @@
 // B站页面锁定 · content script
 // 运行时机：document_start
 // 设计原则：状态不确定时"宁可不锁"，绝不把用户锁在外面
+// 冷却机制：一旦上锁，40 分钟内开关失效（落盘在 storage.local + 本地缓存）
 // ============================================================================
 (function () {
   'use strict';
@@ -9,11 +10,16 @@
   const LOCK_CLASS = '__bpl-lock';
   const HIDE_STYLE_ID = '__bpl_hide_style';
   const LOCK_UI_ID = '__bpl_lock_ui';
-  const CACHE_KEY = '__bpl_enabled_v1'; // localStorage 同步缓存，避免首屏误判
-  const SETTLE_TIMEOUT = 1500;          // 读不到开关时的兜底放行时间
+  const COUNTDOWN_ID = '__bpl_countdown';
+  const CACHE_ENABLED_KEY = '__bpl_enabled_v1';
+  const CACHE_UNTIL_KEY = '__bpl_locked_until_v1';
+  const SETTLE_TIMEOUT = 1500;        // 读不到开关时的兜底放行时间
+  const COOLDOWN_MS = 40 * 60 * 1000; // 上锁后 40 分钟内不可关闭
 
   let isSpecialPage = false;
   let listenersBound = false;
+  let lockedUntil = 0;                // 冷却结束时间戳
+  let cardTimer = null;
   let currentPath = location.pathname;
   let currentSearch = location.search;
   let currentHost = location.hostname;
@@ -50,41 +56,66 @@
     return !!document.getElementById(LOCK_UI_ID);
   }
 
-  /* ---------------------------- 开关状态 ---------------------------- */
+  /* ---------------------------- 开关 / 冷却状态 ---------------------------- */
 
-  // 同步缓存：true / false / null（未知）
-  function cachedEnabled() {
+  // 同步缓存：{ enabled: true/false/null, until: 时间戳 }
+  function cachedState() {
+    const out = { enabled: null, until: 0 };
     try {
-      const v = localStorage.getItem(CACHE_KEY);
-      if (v === '1') return true;
-      if (v === '0') return false;
-    } catch (e) { /* 隐私模式可能禁用 localStorage */ }
-    return null;
+      const e = localStorage.getItem(CACHE_ENABLED_KEY);
+      if (e === '1') out.enabled = true;
+      else if (e === '0') out.enabled = false;
+      const u = Number(localStorage.getItem(CACHE_UNTIL_KEY) || 0);
+      out.until = isFinite(u) && u > 0 ? u : 0;
+    } catch (err) { /* 隐私模式等可能禁用 localStorage */ }
+    return out;
   }
 
-  function cacheEnabled(on) {
-    try { localStorage.setItem(CACHE_KEY, on ? '1' : '0'); } catch (e) { /* ignore */ }
+  function cacheState(enabled, until) {
+    try {
+      localStorage.setItem(CACHE_ENABLED_KEY, enabled ? '1' : '0');
+      localStorage.setItem(CACHE_UNTIL_KEY, String(until || 0));
+    } catch (e) { /* ignore */ }
   }
 
-  // 异步读开关：成功回调 true/false；读取失败或扩展上下文失效回调 null
-  function readEnabled(done) {
+  // 异步读：成功回调 {enabled, until}；失败/上下文失效回调 null
+  function readState(done) {
     let called = false;
-    function finish(v) {
-      if (called) return;
-      called = true;
-      done(v);
-    }
+    function finish(v) { if (called) return; called = true; done(v); }
     try {
-      chrome.storage.local.get({ enabled: true }, function (cfg) {
+      chrome.storage.local.get({ enabled: true, lockedUntil: 0 }, function (cfg) {
         let err = null;
         try { err = chrome.runtime.lastError; } catch (e) { err = e; }
         if (err || !cfg) return finish(null);
-        finish(cfg.enabled !== false);
+        const until = Number(cfg.lockedUntil);
+        finish({
+          enabled: cfg.enabled !== false,
+          until: isFinite(until) && until > 0 ? until : 0
+        });
       });
     } catch (e) {
-      // 扩展被更新/卸载后，旧的 content script 调 storage 会直接抛错
+      // 扩展更新/卸载后，旧 content script 调 storage 会直接抛错
       finish(null);
     }
+  }
+
+  function inCooldown() {
+    return Date.now() < lockedUntil;
+  }
+
+  // 冷却开始（只在"首次上锁"且不在冷却期时调用）
+  function armCooldown() {
+    const until = Date.now() + COOLDOWN_MS;
+    lockedUntil = until;
+    try { localStorage.setItem(CACHE_UNTIL_KEY, String(until)); } catch (e) {}
+    try { chrome.storage.local.set({ lockedUntil: until }); } catch (e) {}
+  }
+
+  function fmt(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return m + ':' + (s < 10 ? '0' + s : s);
   }
 
   /* ---------------------------- 页面判定 ---------------------------- */
@@ -145,9 +176,12 @@
     // 10. 课堂/付费课程播放：/cheese/play/ep123 或 /ss123
     const isCheesePlay = /^\/cheese\/play\/(ep|ss)\d+/.test(path);
 
+    // 11. 图文/动态详情（Opus）：/opus/1265361021143351318
+    const isOpusPage = /^\/opus(\/|$)/.test(path);
+
     const shouldAllow = isVideoPage || isSearchPage || isSpacePage || isDynamicPage || isFavlistPage ||
       isWatchLaterPage || isMedialistPage || isListPage || isHistoryPage ||
-      isBangumiPlay || isCheesePlay;
+      isBangumiPlay || isCheesePlay || isOpusPage;
 
     return !shouldAllow;
   }
@@ -178,10 +212,40 @@
       '<p style="margin:0 0 20px;font-size:13px;line-height:1.65;color:#9499a0;">' +
       '视频、搜索、收藏夹、稍后再看、历史等页面不受影响</p>' +
 
-      '<div style="margin-top:22px;padding-top:18px;border-top:1px dashed #eceef1;' +
+      '<div style="display:inline-block;margin:0 0 18px;padding:9px 16px;border-radius:10px;' +
+      'background:rgba(255,152,0,.10);color:#a35a00;font-size:13px;font-weight:500;">' +
+      '<span id="' + COUNTDOWN_ID + '">锁定后 40 分钟内不可关闭</span></div>' +
+
+      '<div style="margin-top:4px;padding-top:16px;border-top:1px dashed #eceef1;' +
       'font-size:12.5px;line-height:1.6;color:#8b9097;">' +
-      '点浏览器工具栏的插件图标，可随时关闭锁定</div>' +
+      '点浏览器工具栏的插件图标，可查看剩余时间</div>' +
       '</div>';
+  }
+
+  function stopCardTimer() {
+    if (cardTimer) {
+      clearInterval(cardTimer);
+      cardTimer = null;
+    }
+  }
+
+  function startCardTimer() {
+    stopCardTimer();
+    const el = document.getElementById(COUNTDOWN_ID);
+    if (!el) return;
+
+    function tick() {
+      const remain = lockedUntil - Date.now();
+      if (remain > 0) {
+        el.textContent = '还需 ' + fmt(remain) + ' 才能关闭锁定';
+      } else {
+        el.textContent = '冷却已结束，可以关闭锁定';
+        stopCardTimer();
+      }
+    }
+
+    tick();
+    cardTimer = setInterval(tick, 1000);
   }
 
   function bindKeyGuards() {
@@ -201,8 +265,16 @@
     }, true);
   }
 
-  function applyLockPage() {
-    if (isPageLocked()) return;
+  // confirmed=true 表示这是由 storage 明确确认的锁定（而非开机预遮）
+  function applyLockPage(confirmed) {
+    // 只有"确认上锁"才启动冷却；预遮不启动，避免读失败时被自己锁死
+    const armed = !!confirmed && !inCooldown();
+    if (armed) armCooldown();
+
+    if (isPageLocked()) {
+      if (armed) startCardTimer();   // 预遮已显示 -> 补上倒计时
+      return;
+    }
     const r = rootEl();
     if (!r) return;
 
@@ -221,9 +293,11 @@
     r.appendChild(ui);
 
     bindKeyGuards();
+    startCardTimer();
   }
 
   function unlockInline() {
+    stopCardTimer();
     const ui = document.getElementById(LOCK_UI_ID);
     if (ui) ui.remove();
     setMask(false);
@@ -234,18 +308,24 @@
       unlockInline();
       return;
     }
-    if (enabled) applyLockPage();
+    // 冷却期内：无视开关，强制锁定；状态来自 storage，属确认上锁
+    if (enabled || inCooldown()) applyLockPage(true);
     else unlockInline();
   }
 
-  /* ---------------------------- 开关变化（不依赖 background） ---------------------------- */
+  /* ---------------------------- 状态变化监听 ---------------------------- */
 
   try {
     chrome.storage.onChanged.addListener(function (changes, areaName) {
-      if (areaName !== 'local' || !changes || !changes.enabled) return;
-      const on = changes.enabled.newValue !== false;
-      cacheEnabled(on);
-      applyState(on);
+      if (areaName !== 'local') return;
+      if (!changes || (!changes.enabled && !changes.lockedUntil)) return;
+
+      readState(function (st) {
+        if (!st) return; // 读不到就保持现状，不乱改
+        lockedUntil = st.until;
+        cacheState(st.enabled, st.until);
+        applyState(st.enabled);
+      });
     });
   } catch (e) { /* 上下文失效时忽略 */ }
 
@@ -257,52 +337,65 @@
 
     if (!shouldLockCurrentPage()) return; // 放行页：什么都不做
 
-    const cached = cachedEnabled();
+    const cs = cachedState();
+    lockedUntil = cs.until;
 
-    if (cached === true) {
-      applyLockPage();          // 明确开启：立即上锁，首屏不闪
-    } else if (cached === null) {
-      setMask(true);            // 未知：先遮白，不显示"已锁定"
+    if (inCooldown()) {
+      applyLockPage();               // 冷却期：一律锁
+    } else if (cs.enabled === true) {
+      applyLockPage();               // 明确开启：立即上锁
+    } else if (cs.enabled === null) {
+      setMask(true);                 // 未知：先遮白，不显示"已锁定"
     }
-    // cached === false：明确关闭 —— 不遮不锁，直接放行
+    // cs.enabled === false 且不在冷却期：不遮不锁
 
     let settled = false;
 
-    function settle(enabled) {
+    function settle(st) {
       if (settled) return;
       settled = true;
-      cacheEnabled(enabled);
-      applyState(enabled);
+
+      // 读不到：冷却期内继续保持锁定（本地缓存已知），否则宁可放开
+      if (!st) {
+        if (inCooldown()) applyLockPage();
+        else unlockInline();
+        return;
+      }
+
+      lockedUntil = st.until;
+      cacheState(st.enabled, st.until);
+      applyState(st.enabled);
     }
 
-    // 先上保险：即使下面的读取同步抛错/永远不回调，也能放开
+    // 先上保险：即使读取同步抛错/永不回调，也能在 1.5s 后放开
     setTimeout(function () {
-      if (!settled) {
-        settled = true;
-        unlockInline();
-      }
+      if (settled) return;
+      settled = true;
+      if (inCooldown()) { applyLockPage(); return; }
+      unlockInline();
     }, SETTLE_TIMEOUT);
 
-    readEnabled(function (on) {
-      // 读不到 -> 按"关闭"处理（宁可不锁）
-      settle(on === null ? false : on);
-    });
+    readState(function (st) { settle(st); });
   })();
 
   document.addEventListener('DOMContentLoaded', function () {
     checkIfSpecialPage();
 
-    readEnabled(function (on) {
-      if (on === null) return; // 一次性读失败不改状态，避免误锁/误放
-      cacheEnabled(on);
-      applyState(on);
+    readState(function (st) {
+      if (!st) return;
+      lockedUntil = st.until;
+      cacheState(st.enabled, st.until);
+      applyState(st.enabled);
     });
 
     if (isSpecialPage) {
       setTimeout(function () {
         if (!shouldLockCurrentPage() || isPageLocked()) return;
-        readEnabled(function (on) {
-          if (on === true) applyLockPage();
+        readState(function (st) {
+          if (!st) return;
+          lockedUntil = st.until;
+          cacheState(st.enabled, st.until);
+          if (st.enabled || st.until > Date.now()) applyLockPage(true);
         });
       }, 1000);
     }
@@ -323,10 +416,11 @@
 
     checkIfSpecialPage();
 
-    readEnabled(function (on) {
-      if (on === null) return;
-      cacheEnabled(on);
-      applyState(on);
+    readState(function (st) {
+      if (!st) return;
+      lockedUntil = st.until;
+      cacheState(st.enabled, st.until);
+      applyState(st.enabled);
     });
   }, 400);
 })();
